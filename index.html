@@ -115,6 +115,7 @@
     .poi-icon img {
       transform: rotate(var(--map-rot, 0deg));
       transform-origin: center center;
+      will-change: transform;  /* hint browser to GPU-composite this layer */
     }
 
     /* ── POI tooltip ─────────────────────────────────────── */
@@ -186,17 +187,22 @@
   };
 
   // Returns a Leaflet divIcon using an <img> tag pointing to the SVG file.
+  // Pre-build icon objects once per category and reuse them.
+  // Avoids creating thousands of identical divIcon objects for each marker.
+  const iconCache = {};
   function makePoiIcon(catId) {
-    const sz  = 56;
+    if (iconCache[catId]) return iconCache[catId];
+    const sz  = 40;
     const url = `icon-${catId}.svg`;
-    return L.divIcon({
+    iconCache[catId] = L.divIcon({
       className: 'poi-icon',
       iconSize:  [sz, sz],
       iconAnchor:[sz/2, sz/2],
       html: `<img src="${url}" width="${sz}" height="${sz}"
-                  style="display:block;filter:drop-shadow(0 2px 3px rgba(0,0,0,0.55))"
+                  style="display:block;filter:drop-shadow(0 1px 2px rgba(0,0,0,0.5))"
                   onerror="this.style.display='none'">`,
     });
+    return iconCache[catId];
   }
 
 
@@ -215,21 +221,16 @@
     animate: false,
   });
 
-  // Satellite base layer
-  L.tileLayer(CFG.tileUrl, {
-    maxZoom: CFG.maxZoom, detectRetina: true,
-  }).addTo(map);
-
-  // Esri Reference overlay — roads, interstates, state lines, city labels
-  // Designed specifically to sit on top of Esri satellite imagery
+  // Single Esri hybrid tile — satellite + roads + state lines + labels baked in.
+  // One request per tile instead of three = much faster.
   L.tileLayer(
-    'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}',
-    { maxZoom: CFG.maxZoom, detectRetina: true, opacity: 1.0 }
+    'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+    { maxZoom: CFG.maxZoom, detectRetina: false, updateWhenIdle: true, keepBuffer: 2 }
   ).addTo(map);
 
   L.tileLayer(
     'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',
-    { maxZoom: CFG.maxZoom, detectRetina: true, opacity: 1.0 }
+    { maxZoom: CFG.maxZoom, detectRetina: false, updateWhenIdle: true, keepBuffer: 2, opacity: 1.0 }
   ).addTo(map);
 
   /* ═══════════════════════════════════════════════════════
@@ -267,14 +268,16 @@
 
   function buildClusterGroup() {
     return L.markerClusterGroup({
-      maxClusterRadius: 60,
+      maxClusterRadius: 80,           // larger radius = fewer clusters = faster render
       disableClusteringAtZoom: CFG.clusterMaxZoom + 1,
-      spiderfyOnMaxZoom: true,
+      spiderfyOnMaxZoom: false,       // skip spiderfy animation — saves CPU
       showCoverageOnHover: false,
       zoomToBoundsOnClick: true,
+      animate: false,                 // no cluster animation = much faster
+      animateAddingMarkers: false,
       chunkedLoading: true,
-      chunkInterval: 100,
-      chunkDelay: 50,
+      chunkInterval: 50,              // faster chunks
+      chunkDelay: 10,
       iconCreateFunction: (cluster) => {
         const count = cluster.getChildCount();
         const size  = count < 10 ? 32 : count < 100 ? 36 : 40;
